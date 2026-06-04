@@ -1,0 +1,225 @@
+1. Триггеры – самые частые сценарии
+🔹 A. Триггер, обновляющий поле «Итого» в родительской таблице (как у вас)
+Задание:
+
+«Создать триггер, который после добавления/изменения/удаления строк в дочерней таблице автоматически пересчитывает сумму в главной таблице.»
+
+Шаблон:
+
+sql
+DELIMITER //
+CREATE TRIGGER trg_update_total
+AFTER INSERT ON child_table          -- или UPDATE, DELETE
+FOR EACH ROW
+BEGIN
+    UPDATE parent_table
+    SET total_field = (
+        SELECT SUM(quantity * price)
+        FROM child_table
+        WHERE parent_id = NEW.parent_id   -- для INSERT/UPDATE
+        -- для DELETE используем OLD.parent_id
+    )
+    WHERE id = NEW.parent_id;
+END //
+DELIMITER ;
+Что менять:
+
+child_table – таблица с позициями (order_items);
+
+parent_table – главная таблица (orders);
+
+parent_id – внешний ключ в дочерней;
+
+total_field – поле, которое нужно обновить;
+
+условие внутри SELECT SUM(...).
+
+📌 Запомнить:
+
+NEW – новая строка (при INSERT/UPDATE);
+
+OLD – старая строка (при UPDATE/DELETE);
+
+Для синхронизации после любого изменения – сделайте два триггера:
+AFTER INSERT + AFTER UPDATE + AFTER DELETE (или один на UPDATE, но проще отдельно).
+
+🔹 B. Триггер для проверки данных (BEFORE)
+Задание:
+
+«Перед вставкой или обновлением проверять, что цена > 0, дата не в будущем, скидка не больше 30% и т.п.»
+
+Шаблон (BEFORE INSERT):
+
+sql
+CREATE TRIGGER trg_check_price
+BEFORE INSERT ON products
+FOR EACH ROW
+BEGIN
+    IF NEW.price <= 0 THEN
+        SIGNAL SQLSTATE '45000'
+        SET MESSAGE_TEXT = 'Цена должна быть больше нуля';
+    END IF;
+END;
+Что менять:
+
+условие в IF, текст ошибки.
+
+📌 Запомнить:
+
+BEFORE – для валидации или автоматического изменения полей (например, проставить дату создания).
+
+SIGNAL SQLSTATE – выброс ошибки, транзакция откатится.
+
+🔹 C. Триггер для автоматического заполнения (логин, дата)
+Задание:
+
+«При создании пользователя автоматически заполнять поле created_at текущей датой, а поле login – комбинацией имени и фамилии.»
+
+Шаблон:
+
+sql
+CREATE TRIGGER trg_before_insert_users
+BEFORE INSERT ON users
+FOR EACH ROW
+BEGIN
+    SET NEW.created_at = NOW();
+    SET NEW.login = CONCAT(LOWER(NEW.first_name), '.', LOWER(NEW.last_name));
+END;
+2. Хранимые процедуры – с параметрами
+🔹 A. Процедура с диапазоном дат (как у вас)
+Задание:
+
+«Создать процедуру, которая принимает начальную и конечную дату и выводит сводку: общее количество заказов, сумма, количество товаров по каждому клиенту.»
+
+Шаблон:
+
+sql
+DELIMITER //
+CREATE PROCEDURE GetReport(IN start_date DATE, IN end_date DATE)
+BEGIN
+    SELECT 
+        c.client_name,
+        COUNT(DISTINCT o.id) AS orders_count,
+        SUM(oi.quantity) AS items_sold,
+        SUM(oi.quantity * oi.price) AS total_sum
+    FROM orders o
+    JOIN clients c ON o.client_id = c.id
+    JOIN order_items oi ON o.id = oi.order_id
+    WHERE o.order_date BETWEEN start_date AND end_date
+    GROUP BY c.id;
+END //
+DELIMITER ;
+-- Вызов: CALL GetReport('2025-01-01', '2025-12-31');
+Что менять:
+
+имена таблиц, полей;
+
+можно добавить параметр IN client_id INT для фильтра по клиенту.
+
+📌 Запомнить:
+
+IN – входной параметр (можно OUT для возврата значения).
+
+BETWEEN включает границы.
+
+Группировка обязательна, если используешь агрегатные функции (SUM, COUNT, AVG).
+
+🔹 B. Процедура с условной логикой
+Задание:
+
+«Если переданный ID заказа существует, удалить его и вернуть количество удалённых строк; иначе вернуть 0.»
+
+Шаблон (с OUT‑параметром):
+
+sql
+CREATE PROCEDURE DeleteOrder(IN order_id INT, OUT rows_deleted INT)
+BEGIN
+    DELETE FROM orders WHERE id = order_id;
+    SET rows_deleted = ROW_COUNT();
+END;
+-- Вызов:
+CALL DeleteOrder(15, @deleted);
+SELECT @deleted;
+📌 Запомнить:
+
+ROW_COUNT() возвращает количество затронутых строк.
+
+OUT‑переменные передаются через @user_variable.
+
+3. Разные виды запросов (напишете сами прямо на экзамене)
+🔹 Простая выборка с условием
+sql
+SELECT * FROM table WHERE condition ORDER BY field LIMIT 10;
+🔹 JOIN двух, трёх таблиц
+sql
+SELECT o.id, c.name, oi.quantity
+FROM orders o
+JOIN customers c ON o.customer_id = c.id
+JOIN order_items oi ON o.id = oi.order_id
+WHERE oi.quantity > 5;
+🔹 Группировка и агрегация
+sql
+SELECT 
+    product_id,
+    SUM(quantity) AS total_quantity,
+    AVG(unit_cost) AS avg_cost
+FROM order_items
+GROUP BY product_id
+HAVING total_quantity > 10;
+📌 Запомнить:
+
+WHERE – фильтрует строки до группировки.
+
+HAVING – фильтрует группы после GROUP BY.
+
+🔹 Подзапросы
+В WHERE:
+
+sql
+SELECT name FROM products
+WHERE id IN (SELECT product_id FROM order_items WHERE quantity > 100);
+В SELECT (скалярный):
+
+sql
+SELECT name,
+    (SELECT SUM(quantity) FROM order_items WHERE product_id = p.id) AS total_sold
+FROM products p;
+🔹 Обновление с подзапросом
+sql
+UPDATE orders
+SET total_amount = (SELECT SUM(quantity * unit_cost) FROM order_items WHERE order_id = orders.id)
+WHERE status = 'новый';
+🔹 Удаление с JOIN (в MariaDB можно через USING)
+sql
+DELETE oi FROM order_items oi
+JOIN orders o ON oi.order_id = o.id
+WHERE o.order_date < '2024-01-01';
+4. Запросы на изменение структуры (DDL)
+Часто дают задания: добавить столбец, изменить тип, создать индекс.
+
+sql
+ALTER TABLE customers ADD COLUMN email VARCHAR(100);
+ALTER TABLE orders MODIFY total_amount DECIMAL(15,2);
+CREATE INDEX idx_order_date ON orders(order_date);
+DROP INDEX idx_order_date ON orders;
+5. Архивация данных (как в Модуле 6)
+Универсальный шаблон – создание архивной таблицы с префиксом месяца/года:
+
+sql
+SET @archive_table = CONCAT('orders_archive_', DATE_FORMAT(CURDATE(), '%Y%m'));
+SET @sql_create = CONCAT('CREATE TABLE IF NOT EXISTS `', @archive_table, '` LIKE orders');
+PREPARE stmt FROM @sql_create;
+EXECUTE stmt;
+DEALLOCATE PREPARE stmt;
+
+-- Копирование данных за месяц
+INSERT INTO `orders_archive_202506`
+SELECT * FROM orders WHERE DATE(order_date) BETWEEN '2025-06-01' AND '2025-06-30';
+
+-- Удаление оригиналов
+DELETE FROM orders WHERE DATE(order_date) BETWEEN '2025-06-01' AND '2025-06-30';
+📌 Запомнить:
+
+Динамические имена таблиц – только через PREPARE/EXECUTE.
+
+Для дат удобно использовать BETWEEN или DATE_FORMAT(order_date, '%Y-%m') = '2025-06'.

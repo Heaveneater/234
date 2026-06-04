@@ -1,0 +1,537 @@
+DROP DATABASE IF EXISTS BsAll;
+CREATE DATABASE BsAll;
+USE BsAll;
+CREATE TABLE Users (
+    id INT AUTO_INCREMENT PRIMARY KEY,
+    username VARCHAR(50) NOT NULL UNIQUE,
+    password VARBINARY(255) NOT NULL,
+    db_name VARCHAR(50) NOT NULL
+);
+
+DELIMITER //
+CREATE PROCEDURE DoAll()
+BEGIN
+    DECLARE i INT DEFAULT 1;
+    DECLARE u VARCHAR(20);
+    DECLARE d VARCHAR(20);
+    DECLARE p CHAR(5);
+
+    WHILE i <= 10 DO
+        SET u = CONCAT('user', i);
+        SET d = CONCAT('Bs', i);
+        -- Пароль: 5 случайных символов (0-9a-f) – просто и наглядно
+        SET p = SUBSTRING(MD5(RAND()), 1, 5);
+
+        -- Создаём пользователя и базу
+        SET @s = CONCAT('CREATE USER IF NOT EXISTS ''', u, '''@''localhost'' IDENTIFIED BY ''', p, '''');
+        PREPARE stmt FROM @s; EXECUTE stmt; DEALLOCATE PREPARE stmt;
+
+        SET @s = CONCAT('CREATE DATABASE IF NOT EXISTS ', d);
+        PREPARE stmt FROM @s; EXECUTE stmt; DEALLOCATE PREPARE stmt;
+
+        -- Права: только на свою базу, без GRANT OPTION (запрет управлять правами)
+        SET @s = CONCAT('GRANT SELECT, INSERT, UPDATE, DELETE, CREATE, ALTER, DROP, INDEX ON ', d, '.* TO ''', u, '''@''localhost''');
+        PREPARE stmt FROM @s; EXECUTE stmt; DEALLOCATE PREPARE stmt;
+
+        -- Пишем в таблицу (пока пароль открытый, потом зашифруем)
+        INSERT INTO Users (username, password, db_name) VALUES (u, p, d);
+
+        SET i = i + 1;
+    END WHILE;
+    FLUSH PRIVILEGES;
+END//
+DELIMITER ;
+
+CALL DoAll();
+DROP PROCEDURE DoAll;
+
+-- Задайте свой ключ (любая фраза, например 'MySecretKey')
+SET @key = 'MySecretKey';
+UPDATE Users SET password = AES_ENCRYPT(password, @key);
+
+-------------------------------------------------------
+CREATE TABLE IF NOT EXISTS counterparties (
+    id          CHAR(9) PRIMARY KEY,           -- например '000000001'
+    name        VARCHAR(255) NOT NULL UNIQUE,
+    inn         VARCHAR(12),
+    address     TEXT,
+    phone       VARCHAR(20),
+    is_salesman BOOLEAN NOT NULL DEFAULT FALSE,
+    is_buyer    BOOLEAN NOT NULL DEFAULT FALSE
+);
+
+-- ------------------------------------------------------------------
+-- 2. Номенклатура (продукция и материалы) из файлов
+-- ------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS items (
+    id          INT AUTO_INCREMENT PRIMARY KEY, -- внутренний ID
+    code        VARCHAR(20) UNIQUE,             -- артикул (НФ-00000001 и т.д.)
+    name        VARCHAR(255) NOT NULL,          -- 'Бургер "Двойной позитив"'
+    unit        VARCHAR(10) NOT NULL,           -- 'шт', 'кг'
+    type        ENUM('product','material') NOT NULL
+);
+
+-- ------------------------------------------------------------------
+-- 3. Цены (из файла Цены.xlsx)
+-- ------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS prices (
+    item_id     INT NOT NULL PRIMARY KEY,
+    price       DECIMAL(10,2) NOT NULL CHECK (price >= 0),
+    FOREIGN KEY (item_id) REFERENCES items(id) ON DELETE CASCADE
+);
+
+-- ------------------------------------------------------------------
+-- 4. Спецификация (состав продукции из материалов) из Спецификация.xlsx
+-- ------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS recipe (
+    product_id  INT NOT NULL,
+    material_id INT NOT NULL,
+    quantity    DECIMAL(10,3) NOT NULL CHECK (quantity > 0),
+    PRIMARY KEY (product_id, material_id),
+    FOREIGN KEY (product_id) REFERENCES items(id) ON DELETE CASCADE,
+    FOREIGN KEY (material_id) REFERENCES items(id) ON DELETE CASCADE
+);
+
+-- ------------------------------------------------------------------
+-- 5. Заказы покупателей (заголовок) из Заказ покупателя.xlsx
+-- ------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS orders (
+    id           INT AUTO_INCREMENT PRIMARY KEY,
+    order_number VARCHAR(20) NOT NULL UNIQUE,   -- '2'
+    date         DATE NOT NULL,                 -- '2025-06-06'
+    customer_id  CHAR(9) NOT NULL,              -- заказчик 'ООО "Аква-сервис"'
+    executor_id  CHAR(9) NOT NULL,              -- исполнитель 'ООО "Бургер плюс"'
+    total_sum    DECIMAL(10,2) NOT NULL CHECK (total_sum >= 0),
+    FOREIGN KEY (customer_id) REFERENCES counterparties(id) ON DELETE RESTRICT,
+    FOREIGN KEY (executor_id) REFERENCES counterparties(id) ON DELETE RESTRICT
+);
+
+-- ------------------------------------------------------------------
+-- 6. Позиции заказа (строки) из Заказ покупателя.xlsx
+-- ------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS order_items (
+    order_id    INT NOT NULL,
+    item_id     INT NOT NULL,
+    quantity    DECIMAL(10,3) NOT NULL CHECK (quantity > 0),
+    price       DECIMAL(10,2) NOT NULL CHECK (price >= 0),
+    -- сумма вычисляется автоматически (generated column)
+    sum         DECIMAL(10,2) GENERATED ALWAYS AS (quantity * price) STORED,
+    PRIMARY KEY (order_id, item_id),
+    FOREIGN KEY (order_id) REFERENCES orders(id) ON DELETE CASCADE,
+    FOREIGN KEY (item_id) REFERENCES items(id) ON DELETE RESTRICT
+);
+
+-- ------------------------------------------------------------------
+-- 7. Производство (выпуск продукции) из Производство.xlsx
+-- ------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS production (
+    id                INT AUTO_INCREMENT PRIMARY KEY,
+    production_number VARCHAR(20) NOT NULL UNIQUE,  -- '1'
+    date              DATE NOT NULL,                -- '2025-06-09'
+    product_id        INT NOT NULL,
+    quantity          DECIMAL(10,3) NOT NULL CHECK (quantity > 0),
+    FOREIGN KEY (product_id) REFERENCES items(id) ON DELETE RESTRICT
+);
+
+-- ------------------------------------------------------------------
+-- Индексы для ускорения запросов (по внешним ключам)
+-- ------------------------------------------------------------------
+CREATE INDEX idx_orders_customer ON orders(customer_id);
+CREATE INDEX idx_orders_executor ON orders(executor_id);
+CREATE INDEX idx_order_items_item ON order_items(item_id);
+CREATE INDEX idx_production_product ON production(product_id);
+CREATE INDEX idx_recipe_material ON recipe(material_id);
+CREATE INDEX idx_prices_item ON prices(item_id);
+------------------------------------------------------------
+18. Создание таблиц с тестовыми данными
+-- ============================================================
+-- Заполнение таблиц тестовыми данными (MariaDB/MySQL)
+-- ============================================================
+
+-- ------------------------------------------------------------------
+-- 1. Контрагенты (минимум 3 записи)
+-- ------------------------------------------------------------------
+INSERT INTO counterparties (id, name, inn, address, phone, is_salesman, is_buyer) VALUES
+('000000001', 'ООО "Поставка"', '', 'г.Пятигорск', '+79198634592', TRUE, TRUE),
+('000000002', 'ООО "Кинотеатр Квант"', '26320045123', 'г. Железноводск, ул. Мира, 123', '+79884581555', TRUE, FALSE),
+('000000003', 'ООО "Ромашка"', '4140784214', 'г. Омск, ул. Строителей, 294', '+79882584546', FALSE, TRUE),
+('000000009', 'ООО "Ипподром"', '5874045632', 'г. Уфа, ул. Набережная, 37', '+79627486389', TRUE, TRUE),
+('000000010', 'ООО "Ассоль"', '2629011278', 'г. Калуга, ул. Пушкина, 94', '+79184572398', FALSE, TRUE),
+('executor_001', 'ООО "Бургер плюс"', '', '', '', TRUE, FALSE);
+
+-- ------------------------------------------------------------------
+-- 2. Номенклатура (продукция + материалы) – минимум 3 записи
+-- ------------------------------------------------------------------
+INSERT INTO items (id, code, name, unit, type) VALUES
+(1, 'НФ-00000001', 'Бургер "Двойной позитив"', 'шт', 'product'),
+(2, NULL, 'Бургер "Душевный"', 'шт', 'product'),
+(3, NULL, 'Морс клюквенный 0,5л.', 'шт', 'product'),
+(4, 'НФ-00000009', 'Булочка', 'шт', 'material'),
+(5, 'НФ-00000010', 'Фарш говяжий', 'кг', 'material'),
+(6, 'НФ-00000011', 'Помидор', 'кг', 'material'),
+(7, 'НФ-00000012', 'Сыр чеддер', 'кг', 'material'),
+(8, 'НФ-00000013', 'Кетчуп', 'кг', 'material'),
+(9, NULL, 'Бургер "Полная дичь"', 'шт', 'product'),          -- дополнительная продукция
+(10, NULL, 'Латте "Ваниль" 250г.', 'шт', 'product');         -- ещё одна продукция
+
+-- ------------------------------------------------------------------
+-- 3. Цены (минимум 3 записи)
+-- ------------------------------------------------------------------
+INSERT INTO prices (item_id, price) VALUES
+(1, 450.00),   -- Бургер "Двойной позитив"
+(2, 370.00),   -- Бургер "Душевный"
+(3, 70.00),    -- Морс клюквенный
+(4, 20.00),    -- Булочка
+(5, 450.00),   -- Фарш
+(6, 210.00),   -- Помидор
+(7, 780.00),   -- Сыр чеддер
+(8, 75.00),    -- Кетчуп
+(9, 440.00),   -- Бургер "Полная дичь"
+(10, 210.00);  -- Латте
+
+-- ------------------------------------------------------------------
+-- 4. Спецификация (состав продуктов) – минимум 3 записи
+-- ------------------------------------------------------------------
+INSERT INTO recipe (product_id, material_id, quantity) VALUES
+(1, 4, 2.0),    -- Двойной позитив: 2 булочки
+(1, 5, 0.4),    -- 0.4 кг фарша
+(1, 6, 0.06),   -- 0.06 кг помидора
+(1, 7, 0.02),   -- 0.02 кг сыра
+(1, 8, 0.04),   -- 0.04 кг кетчупа
+(2, 4, 2.0),    -- Душевный: аналогичный состав (для примера)
+(2, 5, 0.4),
+(2, 6, 0.05),
+(2, 7, 0.02),
+(2, 8, 0.03),
+(9, 4, 2.0),    -- Полная дичь: похожий состав
+(9, 5, 0.45),
+(9, 6, 0.07),
+(9, 7, 0.03),
+(9, 8, 0.05);
+
+-- ------------------------------------------------------------------
+-- 5. Заказы (минимум 3 записи)
+-- ------------------------------------------------------------------
+INSERT INTO orders (order_number, date, customer_id, executor_id, total_sum) VALUES
+('2', '2025-06-06', '000000003', 'executor_001', 2920.00),   -- Ромашка заказывает у Бургер плюс
+('3', '2025-06-10', '000000009', 'executor_001', 1250.00),   -- Ипподром заказывает
+('4', '2025-06-12', '000000010', 'executor_001', 880.00);    -- Ассоль заказывает
+
+-- ------------------------------------------------------------------
+-- 6. Позиции заказов (минимум 3 строки)
+-- ------------------------------------------------------------------
+-- Заказ №2 (из вашего файла)
+INSERT INTO order_items (order_id, item_id, quantity, price) VALUES
+(1, 1, 4, 440.00),   -- 4 бургера "Двойной позитив" по 440
+(1, 2, 2, 370.00),   -- 2 бургера "Душевный" по 370
+(1, 3, 6, 70.00);    -- 6 морсов по 70
+
+-- Заказ №3
+INSERT INTO order_items (order_id, item_id, quantity, price) VALUES
+(2, 9, 2, 440.00),   -- 2 "Полная дичь"
+(2, 10, 1, 210.00);  -- 1 латте
+
+-- Заказ №4
+INSERT INTO order_items (order_id, item_id, quantity, price) VALUES
+(3, 1, 2, 440.00);   -- 2 "Двойной позитив"
+
+-- ------------------------------------------------------------------
+-- 7. Производство (выпуск продукции) – минимум 3 записи
+-- ------------------------------------------------------------------
+INSERT INTO production (production_number, date, product_id, quantity) VALUES
+('1', '2025-06-09', 1, 1),   -- Производство №1: 1 бургер "Двойной позитив"
+('2', '2025-06-10', 2, 3),   -- №2: 3 бургера "Душевный"
+('3', '2025-06-11', 9, 2);   -- №3: 2 бургера "Полная дичь"
+------------------------------------------------------
+1. Добавление столбца для хранения итоговой суммы (если ещё не добавлен)
+sql
+ALTER TABLE production ADD COLUMN IF NOT EXISTS total_cost DECIMAL(10,2) DEFAULT 0;
+2. Вспомогательная функция для расчёта себестоимости единицы продукции
+sql
+DELIMITER //
+
+CREATE FUNCTION GetProductCost(p_product_id INT)
+RETURNS DECIMAL(10,2)
+DETERMINISTIC
+READS SQL DATA
+BEGIN
+    DECLARE cost DECIMAL(10,2);
+    SELECT SUM(r.quantity * p.price) INTO cost
+    FROM recipe r
+    JOIN prices p ON r.material_id = p.item_id
+    WHERE r.product_id = p_product_id;
+    RETURN COALESCE(cost, 0);
+END //
+
+DELIMITER ;
+3. Триггер, автоматически рассчитывающий итоговую сумму производства
+Триггер срабатывает перед вставкой новой записи. Он вычисляет total_cost = quantity * себестоимость_единицы.
+
+sql
+DELIMITER //
+
+CREATE TRIGGER production_before_insert
+BEFORE INSERT ON production
+FOR EACH ROW
+BEGIN
+    SET NEW.total_cost = NEW.quantity * GetProductCost(NEW.product_id);
+END //
+
+DELIMITER ;
+4. Процедура для вывода данных за период
+Процедура принимает два параметра: дату начала и дату конца периода (формат 'YYYY-MM-DD'). Выводит:
+
+дату производства,
+
+общее количество производств в этот день,
+
+общее количество произведённой продукции за этот день,
+
+общую сумму производства за этот день.
+
+sql
+DELIMITER //
+
+CREATE PROCEDURE GetProductionSummaryByPeriod(
+    IN start_date DATE,
+    IN end_date DATE
+)
+BEGIN
+    SELECT 
+        date AS production_date,
+        COUNT(*) AS total_productions,
+        SUM(quantity) AS total_quantity,
+        SUM(total_cost) AS total_amount
+    FROM production
+    WHERE date BETWEEN start_date AND end_date
+    GROUP BY date
+    ORDER BY date;
+END //
+
+DELIMITER ;
+Если нужен один итог за весь период (без разбивки по дням), можно использовать второй вариант:
+
+sql
+DELIMITER //
+
+CREATE PROCEDURE GetTotalProductionSummary(
+    IN start_date DATE,
+    IN end_date DATE
+)
+BEGIN
+    SELECT 
+        COUNT(*) AS total_productions,
+        SUM(quantity) AS total_quantity,
+        SUM(total_cost) AS total_amount,
+        start_date AS period_start,
+        end_date AS period_end
+    FROM production
+    WHERE date BETWEEN start_date AND end_date;
+END //
+
+DELIMITER ;
+---------------------------------------------------------
+-- Скрипт: Архивация записей таблицы production по месяцам
+-- Для MariaDB/MySQL
+-- ============================================================
+
+DELIMITER //
+
+DROP PROCEDURE IF EXISTS ArchiveProductionByMonth //
+
+CREATE PROCEDURE ArchiveProductionByMonth(
+    IN p_year INT,      -- год, например 2025
+    IN p_month INT      -- месяц, например 5 (май)
+)
+BEGIN
+    DECLARE archive_table_name VARCHAR(64);
+    DECLARE month_name VARCHAR(20);
+    DECLARE start_date DATE;
+    DECLARE end_date DATE;
+    DECLARE sql_query TEXT;
+
+    -- Определяем название месяца на английском (можно заменить на русское, но для имени таблицы лучше латиница)
+    SET month_name = CASE p_month
+        WHEN 1 THEN 'january'
+        WHEN 2 THEN 'february'
+        WHEN 3 THEN 'march'
+        WHEN 4 THEN 'april'
+        WHEN 5 THEN 'may'
+        WHEN 6 THEN 'june'
+        WHEN 7 THEN 'july'
+        WHEN 8 THEN 'august'
+        WHEN 9 THEN 'september'
+        WHEN 10 THEN 'october'
+        WHEN 11 THEN 'november'
+        WHEN 12 THEN 'december'
+        ELSE 'unknown'
+    END;
+
+    -- Формируем имя архивной таблицы: production_may_2025 (можно изменить формат)
+    SET archive_table_name = CONCAT('production_', month_name, '_', p_year);
+
+    -- Вычисляем начальную и конечную дату месяца
+    SET start_date = DATE(CONCAT(p_year, '-', LPAD(p_month, 2, '0'), '-01'));
+    SET end_date = LAST_DAY(start_date);
+
+    -- Создаём архивную таблицу, если её ещё нет (копируем структуру из production)
+    SET @sql_create = CONCAT('CREATE TABLE IF NOT EXISTS ', archive_table_name, ' LIKE production');
+    PREPARE stmt_create FROM @sql_create;
+    EXECUTE stmt_create;
+    DEALLOCATE PREPARE stmt_create;
+
+    -- Копируем данные из production в архивную таблицу за указанный месяц
+    SET @sql_copy = CONCAT('INSERT INTO ', archive_table_name, ' SELECT * FROM production WHERE date BETWEEN ? AND ?');
+    PREPARE stmt_copy FROM @sql_copy;
+    EXECUTE stmt_copy USING start_date, end_date;
+    DEALLOCATE PREPARE stmt_copy;
+
+    -- Удаляем скопированные записи из исходной таблицы
+    SET @sql_delete = CONCAT('DELETE FROM production WHERE date BETWEEN ? AND ?');
+    PREPARE stmt_delete FROM @sql_delete;
+    EXECUTE stmt_delete USING start_date, end_date;
+    DEALLOCATE PREPARE stmt_delete;
+
+    -- Выводим информацию о выполненной операции
+    SELECT CONCAT('Архивировано записей за ', month_name, ' ', p_year, ' в таблицу ', archive_table_name) AS result;
+END //
+
+DELIMITER ;
+-----------------------------------------------------------------
+19. Процедура проверки email
+sql
+DELIMITER $$
+CREATE PROCEDURE check_email_validity()
+BEGIN
+  SELECT email,
+    CASE 
+      WHEN email RLIKE '^[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}$' AND 
+           email NOT RLIKE '[\\[\\]"<>'']' 
+      THEN 1 ELSE 0 
+    END AS is_valid
+  FROM Client;
+END$$
+DELIMITER ;
+CALL check_email_validity();
+----------------------------------------------------------
+20. Триггер для истории изменения цен услуг
+CREATE TABLE HistoryCost (
+    change_date DATETIME DEFAULT CURRENT_TIMESTAMP,
+    service_id INT,
+    old_price DECIMAL(10,2),
+    new_price DECIMAL(10,2),
+    FOREIGN KEY (service_id) REFERENCES Service(service_id)
+);
+sql
+DELIMITER $$
+CREATE TRIGGER service_price_update 
+AFTER UPDATE ON Service
+FOR EACH ROW
+BEGIN
+  IF OLD.price <> NEW.price THEN
+    INSERT INTO HistoryCost (service_id, old_price, new_price)
+    VALUES (NEW.service_id, OLD.price, NEW.price);
+  END IF;
+END$$
+DELIMITER ;
+
+-----------------------------------------------------------
+21. Запрос 1: Клиенты с заказами и суммой к оплате
+SELECT c.last_name, c.first_name, o.order_id, o.order_date,
+       SUM(m.hourly_rate * os.hours_spent) AS total_amount
+FROM Client c
+JOIN `Order` o ON c.client_id = o.client_id
+JOIN Order_Service os ON o.order_id = os.order_id
+JOIN Employee e ON o.master_id = e.emp_id
+JOIN Master m ON e.emp_id = m.emp_id
+GROUP BY c.client_id, o.order_id;
+
+22. Запрос 2: Удаление неиспользуемых услуг
+DELETE FROM Service
+WHERE service_id NOT IN (SELECT DISTINCT service_id FROM Order_Service);
+
+23. Запрос 3: Увеличение ставки популярного мастера на 10%
+-- Определяем самого популярного мастера по количеству заказов
+SET @popular_master_id = (SELECT master_id FROM `Order` GROUP BY master_id ORDER BY COUNT(*) DESC LIMIT 1);
+-- Обновляем ставку
+UPDATE Master SET hourly_rate = hourly_rate * 1.1 WHERE emp_id = @popular_master_id;
+
+-----------------------------------------------------------
+import sqlite3
+import tkinter as tk
+from tkinter import ttk, messagebox
+
+DB_PATH = "DB.db"  # предполагается, что БД уже создана и заполнена
+
+class App:
+    def __init__(self, root):
+        self.root = root
+        self.root.title("База данных 'Бургер плюс'")
+        self.root.geometry("700x400")
+
+        # Панель кнопок
+        btn_frame = ttk.Frame(root)
+        btn_frame.pack(fill=tk.X, padx=5, pady=5)
+
+        ttk.Button(btn_frame, text="Заказы", command=self.show_orders).pack(side=tk.LEFT, padx=2)
+        ttk.Button(btn_frame, text="Продукция", command=self.show_products).pack(side=tk.LEFT, padx=2)
+        ttk.Button(btn_frame, text="Спецификация", command=self.show_recipe).pack(side=tk.LEFT, padx=2)
+        ttk.Button(btn_frame, text="Контрагенты", command=self.show_counterparties).pack(side=tk.LEFT, padx=2)
+
+        # Дерево для вывода данных
+        self.tree = ttk.Treeview(root, show="headings")
+        scrollbar = ttk.Scrollbar(root, orient=tk.VERTICAL, command=self.tree.yview)
+        self.tree.configure(yscrollcommand=scrollbar.set)
+        scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
+        self.tree.pack(fill=tk.BOTH, expand=True, padx=5, pady=5)
+
+        # Покажем заказы по умолчанию
+        self.show_orders()
+
+    def query_to_tree(self, sql, columns):
+        """Выполняет SQL-запрос и заполняет Treeview"""
+        conn = sqlite3.connect(DB_PATH)
+        cur = conn.cursor()
+        cur.execute(sql)
+        rows = cur.fetchall()
+        conn.close()
+
+        self.tree.delete(*self.tree.get_children())
+        self.tree["columns"] = columns
+        for col in columns:
+            self.tree.heading(col, text=col)
+            self.tree.column(col, width=120)
+
+        for row in rows:
+            self.tree.insert("", tk.END, values=row)
+
+    def show_orders(self):
+        sql = """
+        SELECT o.order_number, o.date, c.name as customer, ex.name as executor, o.total_sum
+        FROM orders o
+        JOIN counterparties c ON o.customer_id = c.id
+        JOIN counterparties ex ON o.executor_id = ex.id
+        """
+        self.query_to_tree(sql, ["Номер", "Дата", "Заказчик", "Исполнитель", "Сумма"])
+
+    def show_products(self):
+        sql = "SELECT name, unit, price FROM items JOIN prices ON items.id = prices.item_id WHERE type='product'"
+        self.query_to_tree(sql, ["Наименование", "Ед. изм.", "Цена"])
+
+    def show_recipe(self):
+        sql = """
+        SELECT p.name as product, m.name as material, r.quantity, m.unit
+        FROM recipe r
+        JOIN items p ON r.product_id = p.id
+        JOIN items m ON r.material_id = m.id
+        """
+        self.query_to_tree(sql, ["Продукт", "Материал", "Кол-во", "Ед. изм."])
+
+    def show_counterparties(self):
+        sql = "SELECT name, inn, address, phone FROM counterparties"
+        self.query_to_tree(sql, ["Название", "ИНН", "Адрес", "Телефон"])
+
+if __name__ == "__main__":
+    root = tk.Tk()
+    app = App(root)
+    root.mainloop()

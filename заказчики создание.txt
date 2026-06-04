@@ -1,0 +1,455 @@
+-- =====================================================
+-- Модуль 4: Создание БД, таблиц (3НФ), тестовых данных
+-- СУБД: MariaDB / MySQL
+-- =====================================================
+
+-- Создаём базу данных (если нужно)
+-- CREATE DATABASE demo_exam;
+-- USE demo_exam;
+
+-- 1. Заказчики (из файла Заказчики.json)
+CREATE TABLE customers (
+    id INT PRIMARY KEY AUTO_INCREMENT,
+    customer_id VARCHAR(20) UNIQUE NOT NULL,  -- оригинальный id из JSON
+    name VARCHAR(200) NOT NULL,
+    inn VARCHAR(20),
+    address VARCHAR(255),
+    phone VARCHAR(20),
+    is_salesman BOOLEAN DEFAULT FALSE,
+    is_buyer BOOLEAN DEFAULT FALSE
+);
+
+-- 2. Материалы (используются в производстве)
+CREATE TABLE materials (
+    id INT PRIMARY KEY AUTO_INCREMENT,
+    name VARCHAR(200) NOT NULL,
+    unit VARCHAR(20) NOT NULL   -- единица измерения
+);
+
+-- 3. Продукция (готовая продукция предприятия)
+CREATE TABLE products (
+    id INT PRIMARY KEY AUTO_INCREMENT,
+    name VARCHAR(200) NOT NULL,
+    unit VARCHAR(20) NOT NULL
+);
+
+-- 4. Спецификация (нормы расхода материалов на единицу продукции)
+CREATE TABLE product_materials (
+    id INT PRIMARY KEY AUTO_INCREMENT,
+    product_id INT NOT NULL,
+    material_id INT NOT NULL,
+    quantity DECIMAL(10,4) NOT NULL,   -- сколько материала нужно на 1 ед. продукции
+    FOREIGN KEY (product_id) REFERENCES products(id) ON DELETE CASCADE,
+    FOREIGN KEY (material_id) REFERENCES materials(id) ON DELETE CASCADE
+);
+
+-- 5. Цены на материалы (история – берём последнюю по дате)
+CREATE TABLE material_prices (
+    id INT PRIMARY KEY AUTO_INCREMENT,
+    material_id INT NOT NULL,
+    price DECIMAL(10,2) NOT NULL,
+    date DATE NOT NULL,
+    FOREIGN KEY (material_id) REFERENCES materials(id) ON DELETE CASCADE
+);
+
+-- 6. Заказы покупателей
+CREATE TABLE orders (
+    id INT PRIMARY KEY AUTO_INCREMENT,
+    order_number VARCHAR(50) NOT NULL,
+    order_date DATE NOT NULL,
+    customer_id INT NOT NULL,
+    total_amount DECIMAL(12,2) DEFAULT 0.00,
+    FOREIGN KEY (customer_id) REFERENCES customers(id) ON DELETE RESTRICT
+);
+
+-- 7. Содержимое заказа (позиции)
+CREATE TABLE order_items (
+    id INT PRIMARY KEY AUTO_INCREMENT,
+    order_id INT NOT NULL,
+    product_id INT NOT NULL,
+    quantity DECIMAL(10,2) NOT NULL,
+    unit_cost DECIMAL(10,2) NOT NULL,   -- себестоимость единицы на момент заказа
+    FOREIGN KEY (order_id) REFERENCES orders(id) ON DELETE CASCADE,
+    FOREIGN KEY (product_id) REFERENCES products(id) ON DELETE RESTRICT
+);
+
+-- =====================================================
+-- ТЕСТОВЫЕ ДАННЫЕ (из предоставленных файлов)
+-- =====================================================
+
+-- Заказчики (из customers.json)
+INSERT INTO customers (customer_id, name, inn, address, phone, is_salesman, is_buyer) VALUES
+('000000001', 'ООО "Поставка"', '', 'г.Пятигорск', '+79198634592', TRUE, TRUE),
+('000000002', 'ООО "Кинотеатр Квант"', '26320045123', 'г. Железноводск, ул. Мира, 123', '+79884581555', TRUE, FALSE),
+('000000008', 'ООО "Новый JDTO"', '26320045111', 'г. Железноводсу', '+79884581555', TRUE, FALSE),
+('000000003', 'ООО "Ромашка"', '4140784214', 'г. Омск, ул. Строителей, 294', '+79882584546', FALSE, TRUE),
+('000000009', 'ООО "Ипподром"', '5874045632', 'г. Уфа, ул. Набережная, 37', '+79627486389', TRUE, TRUE),
+('000000010', 'ООО "Ассоль"', '2629011278', 'г. Калуга, ул. Пушкина, 94', '+79184572398', FALSE, TRUE);
+
+-- Материалы (из спецификаций)
+INSERT INTO materials (name, unit) VALUES
+('Молоко нормализованное', 'кг'),
+('Закваска сметанная', 'кг'),
+('Закваска кефирная', 'кг');   -- добавим для кефира
+
+-- Продукция (из Цены.xlsx и Производство.xlsx)
+INSERT INTO products (name, unit) VALUES
+('Кефир 2,5% 900г', 'шт'),
+('Кефир 3,2% 900г', 'шт'),
+('Молоко 2,5% 900г', 'шт'),
+('Сметана классическая 15% 540г', 'шт');
+
+-- Спецификации (нормы расхода материалов)
+-- Для сметаны (из Спецификация.xlsx)
+INSERT INTO product_materials (product_id, material_id, quantity) VALUES
+(4, 1, 0.9),   -- молоко нормализованное 0.9 кг
+(4, 2, 0.07);  -- закваска сметанная
+
+-- Для кефира и молока питьевого (упрощённо: 1 кг молока нормализованного на 1 шт)
+INSERT INTO product_materials (product_id, material_id, quantity) VALUES
+(1, 1, 0.9),   -- кефир 2,5% требует 0.9 кг молока
+(2, 1, 0.9),
+(3, 1, 0.9);
+
+-- Цены на материалы (из Цены.xlsx + даты сегодняшние)
+INSERT INTO material_prices (material_id, price, date) VALUES
+(1, 34.00, '2025-06-01'),   -- молоко нормализованное
+(2, 45.00, '2025-06-01'),   -- закваска сметанная (в файле цена 45)
+(3, 40.00, '2025-06-01');   -- закваска кефирная (условно)
+
+-- Заказы (на основе Заказ покупателя.xlsx)
+-- Сначала создадим заказ №2 от 06.06.2025 для заказчика "ООО Ассоль" (customer_id = '000000010')
+INSERT INTO orders (order_number, order_date, customer_id, total_amount)
+VALUES ('Заказ покупателя № 2', '2025-06-06', (SELECT id FROM customers WHERE customer_id = '000000010'), 0);
+
+-- Позиции заказа (количество из файла)
+-- Себестоимость единицы вычислим позже (вручную или через запрос), пока вставим 0
+INSERT INTO order_items (order_id, product_id, quantity, unit_cost) VALUES
+(1, 1, 12, 0),   -- Кефир 2,5%
+(1, 2, 9, 0),    -- Кефир 3,2%
+(1, 3, 10, 0);   -- Молоко 2,5%
+
+-- Обновим unit_cost на основе спецификации и цен материалов (см. Модуль 5)
+-- Ниже – временное обновление (на экзамене вычислит триггер или скрипт)
+-- Вычислим себестоимость для каждой продукции:
+-- Для кефира: 0.9 кг молока * 34 = 30.6
+-- Для молока питьевого: 0.9 * 34 = 30.6
+-- Для сметаны: 0.9*34 + 0.07*45 = 30.6 + 3.15 = 33.75
+UPDATE order_items SET unit_cost = 30.6 WHERE product_id IN (1,2,3);
+-- Теперь пересчитаем total_amount заказа
+UPDATE orders SET total_amount = (
+    SELECT SUM(quantity * unit_cost) FROM order_items WHERE order_id = 1
+) WHERE id = 1;
+
+-------------------------------------
+
+Сущности и связи (3 нормальная форма):
+
+customers (id, customer_id, name, inn, address, phone, is_salesman, is_buyer)
+    ↓ 1 : N
+orders (id, order_number, order_date, customer_id, total_amount)
+    ↓ 1 : N
+order_items (id, order_id, product_id, quantity, unit_cost)
+    ↓ N : 1
+products (id, name, unit)
+    ↓ 1 : N (через product_materials)
+product_materials (id, product_id, material_id, quantity)
+    ↓ N : 1
+materials (id, name, unit)
+    ↓ 1 : N
+material_prices (id, material_id, price, date)
+
+--------------------------------------
+
+-- =====================================================
+-- Модуль 5: Процедура для отчёта по периодам
+--          Триггер для расчёта суммы заказа
+-- =====================================================
+
+DELIMITER //
+
+-- 1. Процедура: получить сводку по заказам за период
+CREATE PROCEDURE GetOrderSummary(
+    IN start_date DATE,
+    IN end_date DATE
+)
+BEGIN
+    SELECT 
+        c.name AS customer_name,
+        COUNT(DISTINCT o.id) AS total_orders,
+        SUM(oi.quantity) AS total_quantity,
+        SUM(oi.quantity * oi.unit_cost) AS total_amount
+    FROM orders o
+    JOIN customers c ON o.customer_id = c.id
+    JOIN order_items oi ON o.id = oi.order_id
+    WHERE o.order_date BETWEEN start_date AND end_date
+    GROUP BY c.id, c.name
+    ORDER BY total_amount DESC;
+END //
+
+-- 2. Триггер: автоматически пересчитывает total_amount заказа
+--    после вставки, обновления или удаления позиций
+CREATE TRIGGER order_items_after_insert_update
+AFTER INSERT ON order_items
+FOR EACH ROW
+BEGIN
+    UPDATE orders 
+    SET total_amount = (
+        SELECT IFNULL(SUM(quantity * unit_cost), 0)
+        FROM order_items
+        WHERE order_id = NEW.order_id
+    )
+    WHERE id = NEW.order_id;
+END //
+
+CREATE TRIGGER order_items_after_delete
+AFTER DELETE ON order_items
+FOR EACH ROW
+BEGIN
+    UPDATE orders 
+    SET total_amount = (
+        SELECT IFNULL(SUM(quantity * unit_cost), 0)
+        FROM order_items
+        WHERE order_id = OLD.order_id
+    )
+    WHERE id = OLD.order_id;
+END //
+
+DELIMITER ;
+
+-- Пример вызова процедуры:
+-- CALL GetOrderSummary('2025-06-01', '2025-06-30');
+
+----------------------------------------------
+
+-- =====================================================
+-- Модуль 6: Архивация заказов за месяц
+-- =====================================================
+
+-- 1. Создаём архивную таблицу с префиксом месяца (например, за июнь 2025)
+SET @month_prefix = 'orders_archive_202506';
+
+SET @sql = CONCAT('
+CREATE TABLE IF NOT EXISTS `', @month_prefix, '` LIKE orders;
+');
+PREPARE stmt FROM @sql;
+EXECUTE stmt;
+DEALLOCATE PREPARE stmt;
+
+-- 2. Переносим заказы за указанный месяц (июнь 2025) в архив
+INSERT INTO orders_archive_202506
+SELECT * FROM orders
+WHERE DATE_FORMAT(order_date, '%Y-%m') = '2025-06';
+
+-- 3. Удаляем перенесённые заказы из исходной таблицы
+DELETE FROM orders
+WHERE DATE_FORMAT(order_date, '%Y-%m') = '2025-06';
+
+-- Проверка:
+-- SELECT * FROM orders_archive_202506;
+-- SELECT * FROM orders;
+
+---------------------------------------------------
+
+import tkinter as tk
+from tkinter import ttk, messagebox
+import mariadb
+import sys
+
+# ============================================
+# ПОДКЛЮЧЕНИЕ К БАЗЕ ДАННЫХ (измените под свои параметры)
+# ============================================
+def get_db_connection():
+    try:
+        conn = mariadb.connect(
+            user="root",
+            password="",          # ваш пароль
+            host="localhost",
+            port=3306,
+            database="demo_exam"
+        )
+        return conn
+    except mariadb.Error as e:
+        messagebox.showerror("Ошибка БД", f"Не удалось подключиться: {e}")
+        sys.exit(1)
+
+# ============================================
+# ОСНОВНОЕ ПРИЛОЖЕНИЕ
+# ============================================
+class OrderApp:
+    def __init__(self, root):
+        self.root = root
+        self.root.title("Анализ заказов – Модуль 7")
+        self.root.geometry("900x500")
+        self.root.minsize(800, 400)
+
+        # Переменные для фильтрации и сортировки
+        self.filter_customer_id = tk.StringVar()
+        self.search_text = tk.StringVar()
+        self.sort_column = tk.StringVar(value="order_date")
+
+        # Создаём интерфейс
+        self.create_widgets()
+        self.load_customers()
+        self.load_orders()
+
+    def create_widgets(self):
+        # Верхняя панель с фильтрами и сортировкой
+        top_frame = ttk.Frame(self.root, padding=5)
+        top_frame.pack(fill=tk.X)
+
+        # Сортировка
+        ttk.Label(top_frame, text="Сортировать по:").pack(side=tk.LEFT, padx=5)
+        sort_combo = ttk.Combobox(top_frame, textvariable=self.sort_column, 
+                                  values=["order_date", "order_number", "total_amount", "customer_name"], 
+                                  state="readonly", width=15)
+        sort_combo.pack(side=tk.LEFT, padx=5)
+        sort_combo.bind("<<ComboboxSelected>>", lambda e: self.load_orders())
+        ttk.Button(top_frame, text="Применить сортировку", command=self.load_orders).pack(side=tk.LEFT, padx=5)
+
+        # Фильтр по клиенту
+        ttk.Label(top_frame, text="Клиент:").pack(side=tk.LEFT, padx=(20,5))
+        self.customer_combo = ttk.Combobox(top_frame, textvariable=self.filter_customer_id, 
+                                           state="readonly", width=25)
+        self.customer_combo.pack(side=tk.LEFT, padx=5)
+        ttk.Button(top_frame, text="Фильтровать", command=self.load_orders).pack(side=tk.LEFT, padx=2)
+        ttk.Button(top_frame, text="Показать все", command=self.clear_filter).pack(side=tk.LEFT, padx=2)
+
+        # Поиск
+        ttk.Label(top_frame, text="Поиск:").pack(side=tk.LEFT, padx=(20,5))
+        ttk.Entry(top_frame, textvariable=self.search_text, width=20).pack(side=tk.LEFT, padx=5)
+        ttk.Button(top_frame, text="Найти", command=self.search_orders).pack(side=tk.LEFT, padx=2)
+
+        # Таблица для отображения заказов
+        columns = ("order_id", "order_number", "order_date", "customer_name", "total_amount")
+        self.tree = ttk.Treeview(self.root, columns=columns, show="headings", height=15)
+        self.tree.heading("order_id", text="ID заказа")
+        self.tree.heading("order_number", text="Номер заказа")
+        self.tree.heading("order_date", text="Дата")
+        self.tree.heading("customer_name", text="Клиент")
+        self.tree.heading("total_amount", text="Сумма, руб")
+        self.tree.column("order_id", width=70)
+        self.tree.column("order_number", width=150)
+        self.tree.column("order_date", width=100)
+        self.tree.column("customer_name", width=250)
+        self.tree.column("total_amount", width=120)
+
+        scrollbar = ttk.Scrollbar(self.root, orient=tk.VERTICAL, command=self.tree.yview)
+        self.tree.configure(yscrollcommand=scrollbar.set)
+        self.tree.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
+
+        # Нижняя панель с итогами
+        bottom_frame = ttk.Frame(self.root, padding=5)
+        bottom_frame.pack(fill=tk.X)
+        self.total_orders_label = ttk.Label(bottom_frame, text="Всего заказов: 0")
+        self.total_orders_label.pack(side=tk.LEFT, padx=20)
+        self.total_sum_label = ttk.Label(bottom_frame, text="Общая сумма: 0.00 руб")
+        self.total_sum_label.pack(side=tk.LEFT, padx=20)
+
+    def load_customers(self):
+        """Загружает список покупателей для фильтра"""
+        conn = get_db_connection()
+        cursor = conn.cursor()
+        cursor.execute("SELECT id, name FROM customers WHERE is_buyer = TRUE ORDER BY name")
+        customers = cursor.fetchall()
+        self.customer_list = customers
+        self.customer_combo['values'] = [f"{c[0]} - {c[1]}" for c in customers]
+        conn.close()
+
+    def clear_filter(self):
+        self.filter_customer_id.set("")
+        self.search_text.set("")
+        self.load_orders()
+
+    def load_orders(self):
+        """Загружает заказы с учётом сортировки и фильтра"""
+        conn = get_db_connection()
+        cursor = conn.cursor()
+
+        # Базовый запрос
+        query = """
+            SELECT o.id, o.order_number, o.order_date, c.name, o.total_amount
+            FROM orders o
+            JOIN customers c ON o.customer_id = c.id
+            WHERE 1=1
+        """
+        params = []
+
+        # Фильтр по клиенту
+        if self.filter_customer_id.get():
+            cust_id = self.filter_customer_id.get().split(" - ")[0]
+            query += " AND o.customer_id = %s"
+            params.append(cust_id)
+
+        # Сортировка
+        sort_col = self.sort_column.get()
+        if sort_col == "customer_name":
+            query += " ORDER BY c.name"
+        else:
+            query += f" ORDER BY o.{sort_col}"
+
+        cursor.execute(query, params)
+        rows = cursor.fetchall()
+        conn.close()
+
+        # Очищаем таблицу
+        for item in self.tree.get_children():
+            self.tree.delete(item)
+
+        # Вставляем строки
+        total_orders = len(rows)
+        total_sum = 0.0
+        for row in rows:
+            self.tree.insert("", tk.END, values=row)
+            total_sum += float(row[4]) if row[4] else 0.0
+
+        # Обновляем итоги
+        self.total_orders_label.config(text=f"Всего заказов: {total_orders}")
+        self.total_sum_label.config(text=f"Общая сумма: {total_sum:.2f} руб")
+
+    def search_orders(self):
+        """Поиск по тексту (номер заказа или название клиента)"""
+        search = self.search_text.get().strip()
+        if not search:
+            messagebox.showinfo("Поиск", "Введите текст для поиска")
+            return
+
+        conn = get_db_connection()
+        cursor = conn.cursor()
+        query = """
+            SELECT o.id, o.order_number, o.order_date, c.name, o.total_amount
+            FROM orders o
+            JOIN customers c ON o.customer_id = c.id
+            WHERE o.order_number LIKE %s OR c.name LIKE %s
+        """
+        like = f"%{search}%"
+        cursor.execute(query, (like, like))
+        rows = cursor.fetchall()
+        conn.close()
+
+        # Очистить и показать только найденное
+        for item in self.tree.get_children():
+            self.tree.delete(item)
+
+        # Подсветка найденных строк (меняем фон – используется тэг)
+        self.tree.tag_configure("highlight", background="yellow")
+        for row in rows:
+            item_id = self.tree.insert("", tk.END, values=row)
+            if search.lower() in str(row[1]).lower() or search.lower() in str(row[3]).lower():
+                self.tree.item(item_id, tags=("highlight",))
+
+        # Итоги по найденному
+        total_orders = len(rows)
+        total_sum = sum(float(r[4]) for r in rows if r[4])
+        self.total_orders_label.config(text=f"Найдено заказов: {total_orders}")
+        self.total_sum_label.config(text=f"Общая сумма: {total_sum:.2f} руб")
+
+# ============================================
+# ЗАПУСК ПРИЛОЖЕНИЯ
+# ============================================
+if __name__ == "__main__":
+    root = tk.Tk()
+    app = OrderApp(root)
+    root.mainloop()
+
